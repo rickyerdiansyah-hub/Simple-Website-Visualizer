@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Visual your Audio</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-shadow: none;
+        }
+
+        body {
+            background-color: #121212;
+            color: #ffffff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+            height: 100vh;
+            width: 100vw;
+        }
+
+        body.setup-mode {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+
+        body.setup-mode .setup-layout {
+            display: block;
+        }
+
+        body.setup-mode canvas {
+            display: none;
+        }
+
+        h2 { margin-bottom: 20px; text-align: center;}
+        .kontrol {
+            background-color: #1e1e1e;
+            padding: 20px;
+            border-radius: 8px;
+            border: 1px solid #333;
+            text-align: center;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+        }
+        .primary-btn {
+            margin-top: 15px;
+            padding: 10px 20px;
+            font-size: 16px;
+            cursor: pointer;
+            border-radius: 5px;
+            background: #FF3B30;
+            color: white;
+            border: none;
+        }
+
+        body.active-mode {
+            display: block;
+        }
+
+        body.active-mode .setup-layout {
+            display: none;
+        }
+
+        body.active-mode canvas {
+            display: block;
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            background-color: #1a1a1a;
+            border-radius: 0;
+            box-shadow: none;
+            margin: 0;
+        }
+    </style>
+</head>
+<body class="setup-mode">
+
+    <div id="setupContainer" class="setup-layout">
+        <h2 id="instructionsH2">Visualisator Audio</h2>
+        <div class="kontrol">
+            <p id="instructionsP">Play Some Music On your App, Then Click The Button Below.</p>
+            <button id="startBtn" class="primary-btn">
+                Start Detection
+            </button>
+        </div>
+    </div>
+
+    <canvas id="visualizer"></canvas>
+
+    <script>
+        const startBtn = document.getElementById('startBtn');
+        const canvas = document.getElementById('visualizer');
+        const ctx = canvas.getContext('2d');
+
+        let audioCtx;
+        let splitter;
+        let analyserL;
+        let analyserR;
+        let colorTimer = 0; 
+
+        window.addEventListener('resize', () => {
+            if (document.body.classList.contains('active-mode')) {
+                canvas.width = window.innerWidth;
+                canvas.height = window.innerHeight;
+            }
+        });
+
+        startBtn.addEventListener('click', async () => {
+            try {
+                const stream = await navigator.mediaDevices.getDisplayMedia({
+                    video: true, 
+                    audio: true  
+                });
+
+                if (!audioCtx) {
+                    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                }
+
+                const source = audioCtx.createMediaStreamSource(stream);
+                splitter = audioCtx.createChannelSplitter(2);
+
+                analyserL = audioCtx.createAnalyser();
+                analyserL.fftSize = 512; 
+                analyserL.smoothingTimeConstant = 0.85; 
+
+                analyserR = audioCtx.createAnalyser();
+                analyserR.fftSize = 512;
+                analyserR.smoothingTimeConstant = 0.85;
+
+                source.connect(splitter); 
+                splitter.connect(analyserL, 0); 
+                splitter.connect(analyserR, 1); 
+
+                const bufferLength = analyserL.frequencyBinCount; 
+                const dataArrayL = new Uint8Array(bufferLength);
+                const dataArrayR = new Uint8Array(bufferLength);
+
+                const nyquist = audioCtx.sampleRate / 2;
+                const hzPerBin = nyquist / bufferLength;
+
+                document.body.classList.remove('setup-mode');
+                document.body.classList.add('active-mode');
+                canvas.width = window.innerWidth;
+                canvas.height = window.innerHeight;
+
+                function draw() {
+                    requestAnimationFrame(draw);
+
+                    analyserL.getByteFrequencyData(dataArrayL);
+                    analyserR.getByteFrequencyData(dataArrayR);
+
+                    ctx.fillStyle = '#1a1a1a';
+                    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                    const totalBars = 12; 
+                    const barsPerSide = 6;
+                    const centerY = canvas.height / 2;
+                    
+                    const paddingHorizontal = 40;
+                    const barGap = 20;
+                    const centerGap = 80;
+                    const availableWidth = canvas.width - (paddingHorizontal * 2) - (barGap * 10) - centerGap;
+                    const barWidth = availableWidth / totalBars;
+
+                    let x = paddingHorizontal;
+
+                    colorTimer += 0.5; 
+                    if (colorTimer >= 360) colorTimer = 0; 
+
+                    const frequencyRanges = [
+                        { minHz: 20,   maxHz: 250,   boost: 1.0 },
+                        { minHz: 250,  maxHz: 750,   boost: 1.1 },
+                        { minHz: 750,  maxHz: 2000,  boost: 1.2 },
+                        { minHz: 2000, maxHz: 5000,  boost: 1.4 },
+                        { minHz: 5000, maxHz: 10000, boost: 1.7 },
+                        { minHz: 10000,maxHz: 20000, boost: 2.2 }
+                    ];
+
+                    function drawSide(dataArray, startIndexOffset) {
+                        for (let i = 0; i < barsPerSide; i++) {
+                            const range = frequencyRanges[i];
+                            
+                            const startBin = Math.floor(range.minHz / hzPerBin);
+                            const endBin = Math.ceil(range.maxHz / hzPerBin);
+
+                            let maxAmplitude = 0;
+                            for (let j = startBin; j < endBin && j < bufferLength; j++) {
+                                if (dataArray[j] > maxAmplitude) {
+                                    maxAmplitude = dataArray[j];
+                                }
+                            }
+                            
+                            let barHeight = maxAmplitude * range.boost; 
+                            barHeight = Math.max(10, barHeight * 1.8); 
+
+                            const currentHue = (colorTimer + ((i + startIndexOffset) * (360 / totalBars))) % 360;
+                            ctx.fillStyle = `hsl(${currentHue}, 100%, 50%)`;
+
+                            ctx.fillRect(x, centerY - (barHeight / 2), barWidth, barHeight);
+                            
+                            if (i === barsPerSide - 1 && startIndexOffset === 0) {
+                                x += barWidth + centerGap;
+                            } else {
+                                x += barWidth + barGap;
+                            }
+                        }
+                    }
+
+                    drawSide(dataArrayL, 0);
+                    
+                    drawSide(dataArrayR, barsPerSide);
+                }
+                
+                draw();
+
+            } catch (err) {
+                console.error("Fail find Your Audio : ", err);
+                alert("Click Start Detection, Then Select Your Music App Window and also share system audio");
+            }
+        });
+    </script>
+</body>
+</html>
